@@ -4,11 +4,12 @@
 standard HTTP API (`/v1`). A client sends a request to generate or edit an image and gets the result back; AHA Studio
 (a creative-suite client) is the first client, and the bundled web page (`/ui/`) is another.
 
-> **Use `0.1.0.dev5` or later.** The `dev2` installer left out worker code (Qwen-Image-2.1 ConvRot and MiniMax H3 cannot run from it).
-> The `dev3` installer fails on a computer without Python 3.12 (seen in a simulation of one) and opens a terminal window while
-> generating. Installing dev5 over an older version should keep your models and settings (an upgrade over dev3 has not been tried).
+> **Use `0.1.0.dev5` or later; `0.1.0.dev6` is the newest.** The `dev2` installer left out worker code (Qwen-Image-2.1 ConvRot and MiniMax H3
+> cannot run from it). The `dev3` installer fails on a computer without Python 3.12 (seen in a simulation of one) and opens a terminal window
+> while generating. Installing dev6 over dev5 was tried and kept the models, the settings and the engine (an upgrade over dev3 has not been
+> tried).
 >
-> **Status (2026-11-28): pre-release `0.1.0.dev5`, with a Windows installer.** The `/v1` gateway, the conformance suite, the Qwen-Image-2.1 worker
+> **Status (2026-11-29): pre-release `0.1.0.dev6`, with a Windows installer that carries Python.** The `/v1` gateway, the conformance suite, the Qwen-Image-2.1 worker
 > (four quantized variants to choose from, size tiers, LoRA) and the web page exist. Run for real on one machine (RTX 3090 Ti 24 GiB, Windows): image
 > generation, editing, transparent images, cancelling and LoRA through the gateway, installed from a built wheel in a clean
 > environment. The web page (`/ui/`) was also driven in a real browser (connect, generate, result image, download). Video with
@@ -22,15 +23,15 @@ standard HTTP API (`/v1`). A client sends a request to generate or edit an image
 1. From the [Releases page](https://github.com/AIhugART/AHA-open-release/releases) download `AHA-Open-Setup-<version>.exe` and `SHA256SUMS`
    (it is a pre-release for now) and compare the file's SHA-256 with the one in `SHA256SUMS`. The installer is **not code-signed**, so
    Windows SmartScreen may warn the first time.
-2. Run it (about 16 MiB, no administrator rights; it needs the internet the first time, to fetch Python). Then Start menu ▸ **AHA open**: the
-   gateway starts in the background and the web page opens.
+2. Run it (about 41 MiB, no administrator rights; it carries Python and the gateway's libraries, so installing needs no internet; the model
+   and its engine are downloaded later). Then Start menu ▸ **AHA open**: the gateway starts in the background and the web page opens.
 3. On the page, tick the licence box and press **Download model** (Qwen-Image-2.1, the variant that fits your GPU, about 17 GB; research and evaluation use only —
    read the licence it shows). You need an NVIDIA GPU with about 10 GiB of VRAM or more and about 25 GB of free disk. The **Models** panel then lets you
    download another variant, switch between them, or delete one.
 
 Tried for real on one machine (RTX 3090 Ti, Windows 11): installed, model downloaded through the page, the reference picture generated
 with the same bytes as the earlier measurement, uninstalled. **Not tried yet:** the interactive wizard, the SmartScreen prompt, a
-physically clean machine (the no-Python case was only simulated). macOS is not supported in v1. Details and how to build the installer: [docs/product/06_deployment.md](docs/product/06_deployment.md) §0.1.
+physically clean machine (the no-Python and no-internet cases were only simulated). macOS is not supported in v1. Details and how to build the installer: [docs/product/06_deployment.md](docs/product/06_deployment.md) §0.1.
 
 ## Quick start (from source, needs [`uv`](https://docs.astral.sh/uv/) and an NVIDIA GPU)
 

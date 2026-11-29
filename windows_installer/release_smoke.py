@@ -6,7 +6,8 @@
 
 Root cause it guards: dev2 passed every test and an install smoke, and could not run ConvRot or MiniMax H3 at all, because nothing
 ever ran a job from the installed program. Needs the GPU, the weights already on disk and about 20 minutes. With `--installer`
-the run is that of a machine without Python (`clean_machine_env`): it also needs the internet, for `uv` to download one.
+the run is that of a machine without Python (`clean_machine_env`), and the installer itself is run with the internet made
+unreachable (`build_installer.offline_env`). Setting up the engines afterwards needs the internet.
 
 The weights are not downloaded: files are HARD-LINKED into a temporary data folder (same drive), so nothing is copied and deleting the
 temporary folder never deletes an original. Everything goes through the web page's own routes (`/admin/models/*`, then `/v1`).
@@ -75,7 +76,7 @@ def call(base: str, token: str, method: str, path: str, payload: dict | None = N
     if body:
         request.add_header("Content-Type", "application/json")
     try:
-        with urllib.request.urlopen(request, timeout=120) as response:
+        with b.DIRECT.open(request, timeout=120) as response:
             return response.read()
     except urllib.error.HTTPError as err:
         raise b.BuildError(f"{method} {path} answered {err.code}: {err.read()[:400]!r}") from None
@@ -118,14 +119,15 @@ def wait_for(what: str, poll, done, timeout_s: float) -> dict:
 
 
 def clean_machine_env(tmp: Path) -> dict[str, str]:
-    """The environment of a user who has no Python: `uv` may only use one it downloads itself, into an empty folder.
+    """The environment of a user who has no Python: `uv` finds none and may not download one.
 
     Root cause it guards: dev3 could not be installed on such a machine (RedirectionGuard, aha-open.iss) and passed this gate,
     which had only ever run where a Python was already there. Nothing is registered on the real machine.
     """
     env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "VIRTUAL_ENV", "UV_PYTHON")}
     env.update(AHA_OPEN_DATA_DIR=str(tmp / "data"), UV_PYTHON_INSTALL_DIR=str(tmp / "uv-python"),
-               UV_PYTHON_PREFERENCE="only-managed", UV_PYTHON_INSTALL_REGISTRY="0", UV_PYTHON_INSTALL_BIN="0")
+               UV_PYTHON_PREFERENCE="only-managed", UV_PYTHON_DOWNLOADS="never", UV_PYTHON_INSTALL_REGISTRY="0",
+               UV_PYTHON_INSTALL_BIN="0")
     return env
 
 
@@ -252,28 +254,37 @@ def install_exe(installer: Path, tmp: Path) -> Path:
     b.refuse_if_installed()
     app = tmp / "app"
     done = subprocess.run([str(installer), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", f"/DIR={app}"],
-                          env=clean_machine_env(tmp), timeout=900, check=False)
+                          env=b.offline_env(clean_machine_env(tmp), tmp), timeout=900, check=False)
     if done.returncode:
         raise b.BuildError(f"the installer exited {done.returncode}: {b._install_log_tail(app)}")
-    config = (app / "venv" / "pyvenv.cfg").read_text(encoding="utf-8")
-    home = Path(re.search(r"(?m)^home\s*=\s*(.+?)\s*$", config).group(1))
-    if not home.resolve().is_relative_to((tmp / "uv-python").resolve()):
-        raise b.BuildError(f"the install used the Python at {home}: this run did not simulate a machine without Python")
+    b.check_bundled(app)
     return app / "venv" / "Scripts" / "python.exe"
 
 
+def check_engines(data: Path) -> None:
+    """Every engine the jobs used stands on its own copy of Python in the data folder: not on the program folder (an uninstall
+    keeps the data) and not on a Python found elsewhere."""
+    configs = sorted((data / "workers").glob("*/venv/pyvenv.cfg"))
+    if not configs:
+        raise b.BuildError("no engine was set up, so nothing is known about the Python they stand on")
+    for config in configs:
+        home = Path(re.search(r"(?m)^home\s*=\s*(.+?)\s*$", config.read_text(encoding="utf-8")).group(1))
+        if not home.resolve().is_relative_to((data / "python").resolve()):
+            raise b.BuildError(f"the engine {config.parent.parent.name} stands on {home}, not on a copy in {data / 'python'}")
+
+
 def install_wheel(tmp: Path) -> Path:
-    """The same two steps the installer takes (aha-open.iss), without registering anything in Windows."""
+    """The same steps the installer takes (aha-open.iss) from the same staged input, without registering anything in Windows."""
     uv = str(b.find_uv())
-    pins = tmp / "pins.txt"
-    b.export_pins(pins)
-    venv = [uv, "run", "--no-project", "--python", "3.12", "python", "-I", "-m", "venv", "--without-pip", str(tmp / "app")]
-    for cmd in ([uv, "build", "--wheel", "--out-dir", str(tmp / "wheel")], venv):
-        if subprocess.run(cmd, cwd=ROOT, check=False).returncode:
-            raise b.BuildError(f"uv {cmd[1]} failed")
+    wheel = b.prepare_input(b.read_version())
+    home = tmp / "python"
+    shutil.unpack_archive(b.STAGE / "python.zip", home)
+    venv = [str(home / "python.exe"), "-I", "-m", "venv", "--without-pip", str(tmp / "app")]
+    if subprocess.run(venv, cwd=tmp, check=False).returncode:
+        raise b.BuildError("the bundled Python could not make the environment")
     py = tmp / "app" / "Scripts" / "python.exe"
-    wheel = next((tmp / "wheel").glob("*.whl"))
-    install = [uv, "pip", "install", "--python", str(py), "--constraint", str(pins), f"{wheel}[download]"]
+    install = [uv, "pip", "install", "--no-config", "--no-cache", "--offline", "--no-index", "--find-links", str(wheel.parent),
+               "--python", str(py), "--constraint", str(b.STAGE / "pins.txt"), f"{wheel}[download]"]
     if subprocess.run(install, cwd=tmp, check=False).returncode:
         raise b.BuildError("installing the wheel failed")
     shutil.copy2(uv, py.with_name("uv.exe"))
@@ -304,6 +315,7 @@ def main(argv: list[str] | None = None) -> int:
             py = install_wheel(tmp)
         results = run_jobs(py, tmp, args.weights.resolve(), set(args.accept_license), args.confirm_territory, out,
                            clean_machine_env(tmp) if args.installer else None)
+        check_engines(tmp / "data")  # a --from-wheel run installs from the same bundled Python
         if args.installer:
             record = {"version": b.read_version(), "installer": installer.name,
                       "installer_sha256": hashlib.sha256(installer.read_bytes()).hexdigest(),

@@ -27,10 +27,27 @@ aha-open doctor
 
 ## 0.1 Windows installer (Windows 10/11, 64-bit)
 
-`AHA-Open-Setup-<version>.exe` is a small installer (about 16 MiB: `uv` and the AHA open wheel; **no** PyTorch, **no** model weights). It
-installs for the current user only (no administrator rights) into `%LOCALAPPDATA%\Programs\AHA open`, creates a Python environment for the
-gateway with `uv` (the first time this downloads Python, so it needs the internet), pins every dependency to the versions in `uv.lock`, and
-writes the default `local` configuration. Your settings, models and images live apart, in `%LOCALAPPDATA%\AHA-open`.
+Since `0.1.0.dev6`, `AHA-Open-Setup-<version>.exe` (about 41 MiB) **carries Python and the gateway's libraries**: a pinned CPython 3.13, the
+gateway's wheels (the versions in `uv.lock`), `uv` and AHA open itself; **no** PyTorch, **no** model weights. It installs for the current
+user only (no administrator rights) into `%LOCALAPPDATA%\Programs\AHA open`: `python\` (the bundled Python), `venv\` (the gateway's
+environment, built from the wheels) and `licenses\`. **Installing and opening the web page need no internet.** It writes the default
+`local` configuration. Your settings, models and images live apart, in `%LOCALAPPDATA%\AHA-open`.
+
+The licence screen shows AHA open's licence and Microsoft's conditions for the Windows build of Python, which the person has to accept; a
+silent install (`/VERYSILENT`) shows no screen. The licences of Python, of its libraries and of the code linked into the wheels are in
+`licenses\`.
+
+An **engine** (a model's PyTorch environment) and the model are still downloaded later, from the web page, and need the internet. The engine
+stands on its own copy of the bundled Python, `%LOCALAPPDATA%\AHA-open\python\<version>`, so uninstalling or upgrading the program does not
+break it. Engines set up by `0.1.0.dev5` or older keep the Python `uv` downloaded for them.
+
+A new version of the bundled Python reaches users only with a new release: change `PY_VERSION`, `PY_RELEASE` and both SHA-256 values in
+`windows_installer/bundle.py` together. There is no automatic update.
+
+Evidence for `0.1.0.dev6` (built, **not published yet**), 2026-11-29: ✅ installed over `0.1.0.dev5` (one *Add or remove programs* entry,
+settings untouched, the engine `0.1.0.dev5` had built still made an image); uninstalled with the data kept and installed again with all
+models *ready*; the release gate passed from the `.exe` with three real jobs (installer behind a dead proxy, `uv` unable to find or
+download a Python). ⬜ A physically clean machine, the interactive wizard with its licence screen, SmartScreen.
 
 | Step | What you do |
 |---|---|
@@ -40,7 +57,7 @@ writes the default `local` configuration. Your settings, models and images live 
 | Stop | Start menu ▸ *Stop AHA open* (it also stops a download in progress) |
 | Uninstall | Settings ▸ Apps. It stops the gateway first and **keeps your models and settings** unless you answer *Yes* to the question about deleting them (a silent uninstall keeps them) |
 
-A failed install says why — no internet / no free disk / Windows refused to write — and leaves nothing behind (it exits with a non-zero
+A failed install says why — no free disk / Windows refused to write — and leaves nothing behind (it exits with a non-zero
 code and no entry in *Add or remove programs*). The model download is refused before it starts if there is no NVIDIA GPU (or less than
 ~10 GiB of VRAM), or less than ~20 GB of free disk. macOS is not supported in v1.
 
@@ -83,13 +100,16 @@ the fixed smoke counts.
 
 ```powershell
 winget install JRSoftware.InnoSetup        # Inno Setup 6; ISCC.exe is NOT put on PATH, the build script finds it
-python windows_installer/build_installer.py --smoke     # tests -> wheel -> installer -> install it into a temp folder, run it, uninstall
+python windows_installer/build_installer.py --smoke     # tests -> wheel -> installer -> install it (internet unreachable), run, uninstall
 python windows_installer/build_installer.py --check-tag v0.1.0-dev1    # a tag must match the one version in pyproject.toml
 ```
 
 The build refuses: uncommitted changes under the packaged paths (a build packs the working tree, not a commit; `--allow-dirty` to try one),
 red tests (`AHA_OPEN_BUILD_SKIP_QUALITY_GATE=1` skips them, loudly), a wheel that needs PyTorch or carries model weights, missing dependency
-pins, and a size outside 10–80 MiB. `--smoke-offline` installs with the internet made unreachable and checks it fails cleanly.
+pins, a download whose SHA-256 is not the pinned one, a missing wheel or licence text, and a size outside 30–60 MiB. It also refuses to
+overwrite an installer that passed the release gate (raise the version instead). The first build downloads the pinned Python archives into
+`build/cache`. When it says a licence notice is missing (a wheel brought a new crate), run
+`python windows_installer/bundle.py notices build/installer/wheels` and read the diff of `windows_installer/licenses/linked-code.txt`.
 The build writes `dist/AHA-Open-Setup-<version>.exe`, the wheel it contains and `dist/SHA256SUMS` (exactly those two files).
 
 ### Publishing a release (maintainers)
@@ -99,13 +119,15 @@ Every step that is public (the snapshot push, the GitHub Release) is a decision 
 1. **One version, never reused.** `pyproject.toml` and `aha_open/__init__.py` carry the same number (and `uv lock` is run). A number that is
    already public is never used again for different bytes: a release whose wheel differs from the wheel inside its installer is a
    different build and gets a new number.
-2. `python windows_installer/build_installer.py --smoke` (clean tree, tests, then the real installer installed, run and uninstalled).
+2. `python windows_installer/build_installer.py --smoke` (clean tree, tests, then the real installer installed with the internet made
+   unreachable, run and uninstalled).
 3. **Real jobs from the installed `.exe` (mandatory).** `python windows_installer/release_smoke.py --installer dist/AHA-Open-Setup-<version>.exe
    --weights <data folder>/models --accept-license qwen-research --accept-license minimax-h3 --confirm-territory` installs that file into a
    clean temporary folder, sets up each engine through the web page's routes and runs one real job per model family and build type (Qwen
    INT8, Qwen INT8 ConvRot, MiniMax H3). It needs the GPU and the weights already on disk (they are hard-linked, not copied), and refuses to
-   run where AHA open is already installed. The install and the jobs run as on a machine **without Python**: `uv` may only use a Python it
-   downloads into an empty folder (needs the internet), and the run fails if the gateway was built on any other. This simulates such a
+   run where AHA open is already installed. The install and the jobs run as on a machine **without Python** (`uv` finds none and may not
+   download one), and the installer itself runs with the **internet made unreachable**. The run fails if the gateway was not built on the
+   bundled Python, or an engine not on its copy in the data folder. Setting up the engines needs the internet. This simulates such a
    machine, not a clean Windows; the wizard's *Start AHA open now* is not exercised. The gateway is started with `pythonw`, as the shortcut
    does, and the run fails if it has no (hidden) console. Look at the three results in `dist/release-smoke/`. Then
    `python windows_installer/build_installer.py --check-release v<version>` must say `OK` (it refuses when the installer was rebuilt after
@@ -130,10 +152,10 @@ Every step that is public (the snapshot push, the GitHub Release) is a decision 
 |---|---|---|
 | "ISCC not found" although Inno Setup is installed | `winget` installs it per user and does not add it to `PATH` | The build script looks in `%LOCALAPPDATA%\Programs\Inno Setup 6`; check with `winget list --id JRSoftware.InnoSetup` |
 | A silent uninstall started from Git Bash hangs on a window | MSYS rewrites `/VERYSILENT` into `C:/Program Files/Git/VERYSILENT` | Use PowerShell (`Start-Process … -ArgumentList "/VERYSILENT"`) or `MSYS_NO_PATHCONV=1` |
-| A failed install exited 0 and stayed in *Add or remove programs* | The environment was built after the files were registered; Inno only logs an exception raised there | It is built in `PrepareToInstall`; `--smoke-offline` guards it |
+| A failed install exited 0 and stayed in *Add or remove programs* | The environment was built after the files were registered; Inno only logs an exception raised there | It is built in `PrepareToInstall`; the guards in `tests/test_windows_installer.py` hold it there |
 | The smoke passed but tested the source checkout | `python -m aha_open.cli` puts the current folder first on `sys.path` | The smoke runs from a neutral folder and compares `source_digest`; `start` and the model install start their children in the data folder |
 | "weights found in the installer" for a few bytes | `.pth` is also a Python path file (`_virtualenv.pth`) | A file counts as weights by suffix **and** size (≥ 10 MiB) |
-| The offline failure said only "could not be prepared" | The marker list did not contain uv's real wording | Markers come from real logs kept in `tests/fixtures/installer/`; add the new log when a new wording appears |
+| (until `0.1.0.dev5`) an offline install failed with a vague sentence | The list of network wording did not match `uv`'s | Gone with the cause: nothing is downloaded while installing |
 | The page's progress bar stayed at 0% for minutes | `hf-xet` keeps the bytes in its own cache and assembles each file at the end | The bar uses the downloader's own byte count (`AHAOPEN_PROGRESS`) |
 | The smoke failed at `/admin/models` on a good build | Its list of expected models still held only Qwen after MiniMax H3 was added to the page | The list is `WEB_MODELS`; a test holds it equal to what the page can install. A smoke that fails leaves its gateway running: stop and uninstall the temporary install by hand |
 | A cut-off download was reported *ready* and *Download* did not continue | `model_index.json` is among the first files to arrive | Unfinished = a `.incomplete` file, or hf began and no `install.json` ended it |

@@ -25,12 +25,14 @@ from .runtime import record_path
 START_TIMEOUT_S = 60.0
 STOP_TIMEOUT_S = 15.0
 LOG_TAIL_LINES = 8
+# This asks our own gateway, on this machine: never through a proxy. `urllib` would otherwise send even 127.0.0.1 to HTTP_PROXY.
+_DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def health_ok(cfg: Config, timeout: float = 2.0) -> bool:
     host = cfg.listen_host or "127.0.0.1"
     try:
-        with urllib.request.urlopen(f"http://{host}:{cfg.listen_port}/v1/health", timeout=timeout) as response:
+        with _DIRECT.open(f"http://{host}:{cfg.listen_port}/v1/health", timeout=timeout) as response:
             return response.status == 200
     except (urllib.error.URLError, OSError, ValueError):
         return False

@@ -26,10 +26,27 @@ aha-open doctor
 
 ## 0.1 Trình cài Windows (Windows 10/11, 64-bit)
 
-`AHA-Open-Setup-<phiên bản>.exe` là trình cài nhỏ (khoảng 16 MiB: `uv` và wheel của AHA open; **không** có PyTorch, **không** có trọng số
-model). Cài theo người dùng hiện tại (không cần quyền admin) vào `%LOCALAPPDATA%\Programs\AHA open`, dựng môi trường Python cho gateway bằng
-`uv` (lần đầu phải tải Python nên cần internet), ghim mọi phụ thuộc theo `uv.lock`, và ghi cấu hình `local` mặc định. Cài đặt, model và ảnh
-nằm riêng ở `%LOCALAPPDATA%\AHA-open`.
+Từ `0.1.0.dev6`, `AHA-Open-Setup-<phiên bản>.exe` (khoảng 41 MiB) **mang sẵn Python và thư viện của gateway**: một CPython 3.13 ghim cứng,
+các wheel của gateway (đúng phiên bản trong `uv.lock`), `uv` và AHA open; **không** có PyTorch, **không** có trọng số model. Cài theo người
+dùng hiện tại (không cần quyền admin) vào `%LOCALAPPDATA%\Programs\AHA open`: `python\` (Python đi kèm), `venv\` (môi trường của gateway,
+dựng từ các wheel) và `licenses\`. **Cài và mở trang web không cần internet.** Trình cài ghi cấu hình `local` mặc định. Cài đặt, model và
+ảnh nằm riêng ở `%LOCALAPPDATA%\AHA-open`.
+
+Màn hình giấy phép hiện giấy phép của AHA open và điều kiện của Microsoft cho bản Python dành cho Windows, người dùng phải đồng ý; cài im
+lặng (`/VERYSILENT`) không hiện màn hình nào. Giấy phép của Python, của thư viện bên trong và của mã liên kết trong các wheel nằm ở
+`licenses\`.
+
+**Engine** (môi trường PyTorch của một model) và model vẫn tải sau, từ trang web, và cần internet. Engine đứng trên bản chép riêng của
+Python đi kèm, `%LOCALAPPDATA%\AHA-open\python\<phiên bản>`, nên gỡ cài hay nâng cấp chương trình không làm hỏng nó. Engine do `0.1.0.dev5`
+trở về trước dựng vẫn giữ Python mà `uv` đã tải cho chúng.
+
+Bản Python mới chỉ tới người dùng cùng một bản phát hành mới: đổi đồng thời `PY_VERSION`, `PY_RELEASE` và cả hai SHA-256 trong
+`windows_installer/bundle.py`. Không có tự cập nhật.
+
+Bằng chứng cho `0.1.0.dev6` (đã build, **chưa phát hành**), 2026-11-29: ✅ cài đè lên `0.1.0.dev5` (một mục *Add or remove programs*, cấu
+hình giữ nguyên, engine do `0.1.0.dev5` dựng vẫn tạo được ảnh); gỡ cài giữ dữ liệu rồi cài lại, mọi model *ready*; cổng phát hành đạt từ
+file `.exe` với ba job thật (trình cài đứng sau proxy chết, `uv` không thấy và không được tải Python). ⬜ Máy sạch thật, wizard tương tác
+cùng màn hình giấy phép, SmartScreen.
 
 - **Cài:** chạy file `.exe`. Chưa ký số nên Windows SmartScreen có thể cảnh báo lần đầu; so SHA-256 của file với `SHA256SUMS` trên trang release.
 - **Chạy lần đầu:** Start menu ▸ *AHA open*. Gateway chạy nền (không có cửa sổ console) rồi mở trang web.
@@ -41,7 +58,7 @@ nằm riêng ở `%LOCALAPPDATA%\AHA-open`.
 - **Dừng:** Start menu ▸ *Stop AHA open* (dừng luôn lượt tải đang chạy).
 - **Gỡ cài:** Settings ▸ Apps. Dừng gateway trước, **giữ model và cài đặt của bạn** trừ khi bạn trả lời *Yes* cho câu hỏi xoá dữ liệu.
 
-Cài lỗi sẽ nói rõ vì sao (không có internet / hết ổ đĩa / Windows không cho ghi) và không để lại gì (thoát mã khác 0, không có mục trong
+Cài lỗi sẽ nói rõ vì sao (hết ổ đĩa / Windows không cho ghi) và không để lại gì (thoát mã khác 0, không có mục trong
 *Add or remove programs*). Chưa hỗ trợ macOS ở v1.
 
 Mức bằng chứng: ✅ trình cài đã build được cài vào một thư mục tạm với một thư mục dữ liệu tạm; các gói đã cài khớp với phiên bản ghim và không chứa
@@ -78,13 +95,15 @@ các tệp đã cài; `aha-open start` và việc cài model từ trang web cũn
 
 ```powershell
 winget install JRSoftware.InnoSetup        # Inno Setup 6; ISCC.exe KHÔNG được đưa vào PATH, script build tự tìm
-python windows_installer/build_installer.py --smoke     # test -> wheel -> trình cài -> cài vào thư mục tạm, chạy, gỡ
+python windows_installer/build_installer.py --smoke     # test -> wheel -> trình cài -> cài (không có internet), chạy, gỡ
 python windows_installer/build_installer.py --check-tag v0.1.0-dev1    # tag phải khớp phiên bản duy nhất trong pyproject.toml
 ```
 
 Build từ chối: thay đổi chưa commit trong các đường dẫn được đóng gói (build đóng gói cây làm việc chứ không phải một commit; `--allow-dirty` để thử),
 test đỏ (`AHA_OPEN_BUILD_SKIP_QUALITY_GATE=1` bỏ qua, và nói to), wheel cần PyTorch hoặc mang trọng số model, thiếu ghim phụ thuộc, và kích thước ngoài khoảng
-10–80 MiB. `--smoke-offline` cài khi internet bị làm cho không với tới được và kiểm rằng nó thất bại gọn gàng. Build ghi `dist/AHA-Open-Setup-<phiên bản>.exe`,
+30–60 MiB, tệp tải về sai SHA-256 ghim, thiếu wheel hoặc thiếu văn bản giấy phép. Nó cũng từ chối ghi đè trình cài đã qua cổng phát hành
+(hãy tăng phiên bản). Lần build đầu tải hai tệp Python đã ghim vào `build/cache`. Khi nó báo thiếu mục giấy phép (một wheel mang crate mới),
+chạy `python windows_installer/bundle.py notices build/installer/wheels` rồi đọc diff của `windows_installer/licenses/linked-code.txt`. Build ghi `dist/AHA-Open-Setup-<phiên bản>.exe`,
 wheel nằm trong nó và `dist/SHA256SUMS` (đúng hai tệp đó).
 
 ### Phát hành (dành cho người bảo trì)
@@ -93,13 +112,14 @@ Mọi bước công khai (đẩy snapshot, GitHub Release) mỗi lần đều l�
 
 1. **Một phiên bản, không bao giờ dùng lại.** `pyproject.toml` và `aha_open/__init__.py` mang cùng một số (và đã chạy `uv lock`). Số đã công khai không
    bao giờ dùng lại cho các byte khác: một bản phát hành có wheel khác wheel bên trong trình cài của nó là một bản build khác và nhận số mới.
-2. `python windows_installer/build_installer.py --smoke` (cây sạch, test, rồi trình cài thật được cài, chạy và gỡ).
+2. `python windows_installer/build_installer.py --smoke` (cây sạch, test, rồi trình cài thật được cài khi internet bị chặn, chạy và gỡ).
 3. **Chạy job thật từ chính file `.exe` (bắt buộc).** `python windows_installer/release_smoke.py --installer dist/AHA-Open-Setup-<phiên bản>.exe
    --weights <thư mục dữ liệu>/models --accept-license qwen-research --accept-license minimax-h3 --confirm-territory` cài file đó vào một thư
    mục tạm sạch, dựng từng engine qua route của trang web và chạy một job thật cho mỗi họ model và loại bản (Qwen INT8, Qwen INT8 ConvRot,
    MiniMax H3). Cần GPU và trọng số đã có trên đĩa (được hard link, không chép), và từ chối chạy trên máy đã cài AHA open. Việc cài và chạy job
-   diễn ra như trên máy **chưa có Python**: `uv` chỉ được dùng Python do nó tải vào một thư mục trống (cần mạng), và lần chạy hỏng nếu gateway
-   được dựng trên Python khác. Đây là mô phỏng, không phải một Windows sạch; nút *Start AHA open now* của wizard không được thử. Gateway được
+   diễn ra như trên máy **chưa có Python** (`uv` không thấy Python nào và không được tải), và chính trình cài chạy khi **internet bị chặn**.
+   Lần chạy hỏng nếu gateway không được dựng trên Python đi kèm, hoặc một engine không đứng trên bản chép trong thư mục dữ liệu. Việc dựng
+   engine cần mạng. Đây là mô phỏng, không phải một Windows sạch; nút *Start AHA open now* của wizard không được thử. Gateway được
    khởi động bằng `pythonw` như lối tắt, và lần chạy hỏng nếu nó không có console (ẩn). Xem ba kết quả
    trong `dist/release-smoke/`. Sau đó `python windows_installer/build_installer.py --check-release v<phiên bản>` phải báo `OK` (từ chối nếu
    trình cài đã dựng lại sau khi chạy job, hoặc thiếu job), và `gh auth status`. `--from-wheel` là cách chạy cho người phát triển, không được tính.
@@ -122,10 +142,10 @@ Mọi bước công khai (đẩy snapshot, GitHub Release) mỗi lần đều l�
 |---|---|---|
 | "ISCC not found" dù Inno Setup đã cài | `winget` cài theo người dùng và không thêm vào `PATH` | Script build tìm trong `%LOCALAPPDATA%\Programs\Inno Setup 6`; kiểm bằng `winget list --id JRSoftware.InnoSetup` |
 | Gỡ cài im lặng chạy từ Git Bash bị treo ở một cửa sổ | MSYS đổi `/VERYSILENT` thành `C:/Program Files/Git/VERYSILENT` | Dùng PowerShell (`Start-Process … -ArgumentList "/VERYSILENT"`) hoặc `MSYS_NO_PATHCONV=1` |
-| Một lần cài lỗi thoát mã 0 và còn trong *Add or remove programs* | Môi trường được dựng sau khi các tệp đã đăng ký; Inno chỉ ghi lại ngoại lệ phát sinh ở đó | Nó được dựng trong `PrepareToInstall`; `--smoke-offline` canh giữ điều này |
+| Một lần cài lỗi thoát mã 0 và còn trong *Add or remove programs* | Môi trường được dựng sau khi các tệp đã đăng ký; Inno chỉ ghi lại ngoại lệ phát sinh ở đó | Nó được dựng trong `PrepareToInstall`; các chốt chặn trong `tests/test_windows_installer.py` giữ nó ở đó |
 | Smoke xanh nhưng đã kiểm bản mã nguồn | `python -m aha_open.cli` đặt thư mục hiện tại lên đầu `sys.path` | Smoke chạy từ thư mục trung lập và so `source_digest`; `start` và việc cài model khởi động tiến trình con trong thư mục dữ liệu |
 | "weights found in the installer" cho vài byte | `.pth` cũng là tệp đường dẫn của Python (`_virtualenv.pth`) | Một tệp chỉ tính là trọng số theo đuôi **và** kích thước (≥ 10 MiB) |
-| Lỗi ngoại tuyến chỉ nói "could not be prepared" | Danh sách dấu hiệu không chứa câu chữ thật của uv | Dấu hiệu lấy từ log thật lưu trong `tests/fixtures/installer/`; thêm log mới khi có câu chữ mới |
+| (đến `0.1.0.dev5`) cài ngoại tuyến thất bại với câu mơ hồ | Danh sách câu chữ lỗi mạng không khớp với `uv` | Hết cùng với nguyên nhân: lúc cài không tải gì |
 | Thanh tiến độ của trang đứng ở 0% hàng phút | `hf-xet` giữ byte trong bộ đệm riêng và ráp từng tệp ở cuối | Thanh dùng bộ đếm byte của chính trình tải (`AHAOPEN_PROGRESS`) |
 | Một lần tải bị cắt ngang được báo là *ready* và *Download* không tiếp tục | `model_index.json` nằm trong số các tệp đến đầu tiên | Chưa xong = có tệp `.incomplete`, hoặc hf đã bắt đầu mà không có `install.json` kết thúc nó |
 

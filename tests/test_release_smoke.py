@@ -66,39 +66,73 @@ def test_neither_smoke_installs_over_a_real_installation(monkeypatch, tmp_path):
     assert ran == []
 
 
-def fake_setup(monkeypatch, python_home) -> list[dict]:
-    """Stand in for the `.exe`: record the environment it was given and leave the venv `uv` would have made."""
+def fake_setup(monkeypatch, python_home, code: int = 0) -> list[dict]:
+    """Stand in for the `.exe`: record the environment it was given and leave the venv the installer would have made."""
     given: list[dict] = []
 
     def run(argv, env, **kwargs):
         given.append(env)
-        venv = Path(next(a for a in argv if a.startswith("/DIR="))[5:]) / "venv"
-        venv.mkdir(parents=True)
-        (venv / "pyvenv.cfg").write_text(f"home = {python_home(env)}\nversion_info = 3.12.0\n", encoding="utf-8")
-        return release_smoke.subprocess.CompletedProcess(argv, 0)
+        app = Path(next(a for a in argv if a.startswith("/DIR="))[5:])
+        (app / "venv").mkdir(parents=True, exist_ok=True)
+        (app / "venv" / "pyvenv.cfg").write_text(f"home = {python_home(app)}" + chr(10), encoding="utf-8")
+        return release_smoke.subprocess.CompletedProcess(argv, code)
 
     monkeypatch.setattr(b, "refuse_if_installed", lambda: None)
     monkeypatch.setattr(release_smoke.subprocess, "run", run)
     return given
 
 
-def test_the_installer_is_run_as_on_a_machine_without_python(monkeypatch, tmp_path):
-    """dev3 passed this gate and could not be installed where there was no Python: the gate only ever ran where there was one."""
+def test_the_installer_is_run_on_a_machine_without_python_and_without_internet(monkeypatch, tmp_path):
+    """dev3 passed this gate and could not be installed where there was no Python. The installer now carries Python and its
+    libraries, so the gate takes the network away as well: a lost offline flag turns the install red."""
     monkeypatch.setenv("UV_PYTHON", "3.13")  # a developer's setting must not leak into the simulated machine
-    given = fake_setup(monkeypatch, lambda env: Path(env["UV_PYTHON_INSTALL_DIR"]) / "cpython-3.12-windows-x86_64-none")
+    monkeypatch.setenv("NO_PROXY", "*")  # nor may one that would let requests past the dead proxy
+    given = fake_setup(monkeypatch, lambda app: app / "python")
     release_smoke.install_exe(tmp_path / "setup.exe", tmp_path)
     env = given[0]
+    assert env["HTTP_PROXY"] == env["HTTPS_PROXY"] == b.DEAD_PROXY and "NO_PROXY" not in env
+    assert env["UV_PYTHON_DOWNLOADS"] == "never"
+    assert Path(env["UV_CACHE_DIR"]).is_relative_to(tmp_path)
     assert Path(env["UV_PYTHON_INSTALL_DIR"]).is_relative_to(tmp_path)
     assert env["UV_PYTHON_PREFERENCE"] == "only-managed"  # a system Python is not looked for
     assert env["UV_PYTHON_INSTALL_REGISTRY"] == env["UV_PYTHON_INSTALL_BIN"] == "0"  # nothing left on the real machine
     assert "UV_PYTHON" not in env
 
 
-def test_an_install_that_found_a_python_elsewhere_does_not_pass_the_gate(monkeypatch, tmp_path):
+def test_an_install_built_on_any_other_python_does_not_pass_the_gate(monkeypatch, tmp_path):
     """The simulation is proven by what was built, not by the variables that asked for it."""
-    fake_setup(monkeypatch, lambda env: tmp_path.parent / "Python312")
-    with pytest.raises(b.BuildError, match="without Python"):
+    fake_setup(monkeypatch, lambda app: tmp_path.parent / "Python312")
+    with pytest.raises(b.BuildError, match="bundled"):
         release_smoke.install_exe(tmp_path / "setup.exe", tmp_path)
+
+
+def test_the_build_smoke_installs_without_internet_too(monkeypatch, tmp_path):
+    given = fake_setup(monkeypatch, lambda app: app / "python", code=7)
+    with pytest.raises(b.BuildError, match="exited 7"):
+        b.smoke(tmp_path / "setup.exe")
+    assert given[0]["HTTPS_PROXY"] == b.DEAD_PROXY and given[0]["UV_PYTHON_DOWNLOADS"] == "never"
+
+
+def engine(data: Path, family: str, home: Path) -> None:
+    (data / "workers" / family / "venv").mkdir(parents=True)
+    (data / "workers" / family / "venv" / "pyvenv.cfg").write_text(f"home = {home}" + chr(10), encoding="utf-8")
+
+
+def test_engines_on_their_own_copy_of_python_pass(tmp_path):
+    engine(tmp_path / "data", "qwen_image", tmp_path / "data" / "python" / "3.13.14")
+    release_smoke.check_engines(tmp_path / "data")
+
+
+@pytest.mark.parametrize("home", ["app/python", "uv-python/cpython-3.13"])
+def test_an_engine_on_any_other_python_does_not_pass(tmp_path, home):
+    engine(tmp_path / "data", "qwen_image", tmp_path / home)
+    with pytest.raises(b.BuildError, match="qwen_image"):
+        release_smoke.check_engines(tmp_path / "data")
+
+
+def test_no_engine_at_all_is_not_a_pass(tmp_path):
+    with pytest.raises(b.BuildError, match="no engine"):
+        release_smoke.check_engines(tmp_path / "data")
 
 
 @pytest.mark.parametrize("windowless, console, says", [

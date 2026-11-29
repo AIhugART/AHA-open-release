@@ -1,7 +1,8 @@
-"""Build `dist/AHA-Open-Setup-<version>.exe` (docs/product/06_deployment.md, plan/2026-11-24_windows_installer_plan.md).
+"""Build `dist/AHA-Open-Setup-<version>.exe` (docs/product/06_deployment.md).
 
     python windows_installer/build_installer.py                  build (runs the tests first)
-    python windows_installer/build_installer.py --smoke          build, then install into a temp folder, run, uninstall
+    python windows_installer/build_installer.py --smoke          build, then install into a temp folder with the internet
+                                                                 made unreachable, run, uninstall
     python windows_installer/build_installer.py --check-tag v0.1.0-dev0     only check that a tag matches this tree
     python windows_installer/build_installer.py --check-release v0.1.0-dev0  before publishing: the tag, and real jobs passed
                                                                             with THIS installer (release_smoke.py)
@@ -34,6 +35,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import bundle  # noqa: E402  (what the installer carries besides AHA open)
+
 STAGE = ROOT / "build" / "installer"
 DIST = ROOT / "dist"
 SKIP_GATE_ENV = "AHA_OPEN_BUILD_SKIP_QUALITY_GATE"
@@ -46,7 +50,7 @@ WEIGHT_MIN_BYTES = 10 * 2**20  # `_virtualenv.pth` is a Python path file, not we
 
 def looks_like_weights(name: str, size: int) -> bool:
     return name.lower().endswith(WEIGHT_SUFFIXES) and size >= WEIGHT_MIN_BYTES
-EXPECTED_SIZE_MB = (10, 80)  # uv.exe is ~65 MiB; measured 2026-11-24 (plan section 3e)
+EXPECTED_SIZE_MB = (30, 60)  # uv.exe + CPython + wheels; measured 41.3 MiB on 2026-11-29
 
 
 class BuildError(Exception):
@@ -217,10 +221,12 @@ def check_pins(text: str) -> list[str]:
     return problems
 
 
-def export_pins(dest: Path) -> None:
-    """Pin the gateway's dependencies to uv.lock (the versions the tests ran against)."""
-    done = subprocess.run(["uv", "export", "--frozen", "--no-dev", "--extra", "download", "--no-emit-project", "--no-hashes",
-                           "--format", "requirements-txt", "-o", str(dest)], cwd=ROOT, capture_output=True, text=True, check=False)
+def export_pins(dest: Path, hashes: bool = False) -> None:
+    """Pin the gateway's dependencies to uv.lock (the versions the tests ran against). With `hashes`, what the build downloads
+    the wheels from; without, what the user's machine installs under."""
+    done = subprocess.run(["uv", "export", "--frozen", "--no-dev", "--extra", "download", "--no-emit-project",
+                           *([] if hashes else ["--no-hashes"]), "--format", "requirements-txt", "-o", str(dest)],
+                          cwd=ROOT, capture_output=True, text=True, check=False)
     if done.returncode:
         raise BuildError("uv export failed (is uv.lock out of date? run `uv lock`):\n" + done.stdout + done.stderr)
 
@@ -234,6 +240,13 @@ def check_stage(stage: Path) -> list[str]:
     uv = stage / "uv.exe"
     if not uv.is_file() or uv.stat().st_size < 1_000_000:
         problems.append("uv.exe is missing or too small to be a real uv")
+    for name, least in (("python.zip", 20_000_000), ("consent.txt", 5_000), ("pins.txt", 100),
+                        ("licenses-python/LICENSE.openssl-3.txt", 5_000)):
+        path = stage / name
+        if not path.is_file() or path.stat().st_size < least:
+            problems.append(f"{name} is missing or too small to be what it says")
+    if not list(stage.glob("wheels/aha_open-*.whl")) or len(list(stage.glob("wheels/*.whl"))) < len(REQUIRED_PINS) + 1:
+        problems.append("the wheels folder does not hold AHA open and its dependencies")
     return problems
 
 
@@ -257,32 +270,57 @@ def find_uv() -> Path:
     return path
 
 
-def build(allow_dirty: bool) -> Path:
-    version = read_version()
-    if not allow_dirty:
-        assert_clean_tree()
-    quality_gate()
-    iscc = find_iscc()
+def prepare_input(version: str) -> Path:
+    """Fill STAGE with everything the installer packs, checked. Returns the AHA open wheel."""
     uv = find_uv()
     if STAGE.exists():
         shutil.rmtree(STAGE)  # our own output folder, recreated from scratch every time
-    (STAGE / "wheel").mkdir(parents=True)
+    built_dir = STAGE / "built"
+    built_dir.mkdir(parents=True)
     remove_build_leftovers()
-    built = subprocess.run([str(uv), "build", "--wheel", "--out-dir", str(STAGE / "wheel")], cwd=ROOT, capture_output=True, text=True, check=False)
+    built = subprocess.run([str(uv), "build", "--wheel", "--out-dir", str(built_dir)], cwd=ROOT, capture_output=True, text=True, check=False)
     if built.returncode:
         raise BuildError("uv build failed:\n" + built.stdout + built.stderr)
-    wheel = STAGE / "wheel" / wheel_name(version)
+    wheel = built_dir / wheel_name(version)
     if not wheel.is_file():
-        raise BuildError(f"expected {wheel.name} but the build produced: {[p.name for p in (STAGE / 'wheel').iterdir()]}")
+        raise BuildError(f"expected {wheel.name} but the build produced: {[p.name for p in built_dir.iterdir()]}")
     problems = check_wheel(wheel, version)
     shutil.copy2(uv, STAGE / "uv.exe")
     export_pins(STAGE / "pins.txt")
+    export_pins(STAGE / "pins-hashed.txt", hashes=True)
     problems += check_pins((STAGE / "pins.txt").read_text(encoding="utf-8"))
+    try:
+        bundle.stage(STAGE, ROOT / "build" / "cache", STAGE / "pins-hashed.txt", ROOT / "LICENSE")
+    except bundle.BundleError as err:
+        raise BuildError(str(err)) from None
+    shutil.copy2(wheel, STAGE / "wheels" / wheel.name)
     problems += check_stage(STAGE)
     if problems:
         raise BuildError("the installer's input is wrong:\n  " + "\n  ".join(problems))
     uv_version = subprocess.run([str(uv), "--version"], capture_output=True, text=True, check=False).stdout.strip()
-    print(f"input ok: {wheel.name} ({wheel.stat().st_size / 1024:.0f} KiB), {uv_version}", flush=True)
+    print(f"input ok: {wheel.name} ({wheel.stat().st_size / 1024:.0f} KiB), CPython {bundle.PY_VERSION}, "
+          f"{len(list((STAGE / 'wheels').glob('*.whl')))} wheels, {uv_version}", flush=True)
+    return STAGE / "wheels" / wheel.name
+
+
+def refuse_to_overwrite_released(target: Path) -> None:
+    """The installer recorded in RELEASE-SMOKE.json is the one real jobs passed with, and the one that gets published: a new
+    build under the same version would replace it with different bytes."""
+    record = target.parent / SMOKE_RECORD
+    if not target.is_file() or not record.is_file():
+        return
+    if json.loads(record.read_text(encoding="utf-8")).get("installer_sha256") == hashlib.sha256(target.read_bytes()).hexdigest():
+        raise BuildError(f"REFUSED: {target.name} passed the release gate; raise the version before building again")
+
+
+def build(allow_dirty: bool) -> Path:
+    version = read_version()
+    refuse_to_overwrite_released(DIST / installer_name(version))
+    if not allow_dirty:
+        assert_clean_tree()
+    quality_gate()
+    iscc = find_iscc()
+    wheel = prepare_input(version)
 
     DIST.mkdir(exist_ok=True)
     target = DIST / installer_name(version)
@@ -294,7 +332,7 @@ def build(allow_dirty: bool) -> Path:
     size_mb = target.stat().st_size / 2**20
     low, high = EXPECTED_SIZE_MB
     if not low <= size_mb <= high:
-        raise BuildError(f"{target.name} is {size_mb:.1f} MiB; expected {low}-{high} MiB (uv.exe plus a small wheel). Investigate before shipping.")
+        raise BuildError(f"{target.name} is {size_mb:.1f} MiB; expected {low}-{high} MiB (uv.exe, a pinned CPython and the wheels). Investigate before shipping.")
     published_wheel = DIST / wheel.name
     shutil.copy2(wheel, published_wheel)  # the release carries the wheel too, byte for byte the one inside the installer
     write_sums(DIST / "SHA256SUMS", [target, published_wheel])
@@ -317,10 +355,32 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
+# Nothing listens on port 9: whatever goes through it fails at once. This is how an install is run "without the internet".
+DEAD_PROXY = "http://127.0.0.1:9"
+DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # the smoke asks the gateway on this machine, never a proxy
+
+
+def offline_env(base: dict[str, str], tmp: Path) -> dict[str, str]:
+    """The environment of an install that must need nothing from outside: every proxy variable points nowhere, `uv` may not
+    download a Python and starts with an empty cache. The installer carries Python and the wheels, so it still has to work."""
+    env = {k: v for k, v in base.items() if k.upper() not in ("NO_PROXY", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")}
+    env.update(HTTP_PROXY=DEAD_PROXY, HTTPS_PROXY=DEAD_PROXY, ALL_PROXY=DEAD_PROXY, UV_PYTHON_DOWNLOADS="never",
+               UV_CACHE_DIR=str(tmp / "uv-cache"))
+    return env
+
+
+def check_bundled(app: Path) -> None:
+    """The installed program runs on the Python the installer carried."""
+    config = (app / "venv" / "pyvenv.cfg").read_text(encoding="utf-8")
+    home = Path(re.search(r"(?m)^home\s*=\s*(.+?)\s*$", config).group(1))
+    if home.resolve() != (app / "python").resolve():
+        raise BuildError(f"the environment was built on {home}, not on the bundled Python in {app / 'python'}")
+
+
 def _get(url: str, token: str | None = None) -> tuple[int, bytes]:
     req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"} if token else {})
     try:
-        with urllib.request.urlopen(req, timeout=10) as r:
+        with DIRECT.open(req, timeout=10) as r:
             return r.status, r.read()
     except urllib.error.HTTPError as err:
         return err.code, err.read()
@@ -356,17 +416,14 @@ def refuse_if_installed() -> None:
                          "Installed apps. Uninstall it first (models and settings are kept) or use another Windows account.")
 
 
-def smoke(installer: Path, extra_env: dict[str, str] | None = None, expect_failure: bool = False, keep: bool = False) -> str:
-    """Install into a temp folder with a temp data folder, start the gateway, look at it, stop it, uninstall. Never touches the real ones.
-
-    With expect_failure the install is supposed to fail (the environment makes the internet unreachable): it returns the install
-    log so the caller can check the cause was named, and checks that nothing was left running or half-installed.
-    """
+def smoke(installer: Path, keep: bool = False) -> None:
+    """Install into a temp folder with a temp data folder and no internet, start the gateway, look at it, stop it, uninstall.
+    Never touches the real ones."""
     version = read_version()
     refuse_if_installed()
     tmp = Path(tempfile.mkdtemp(prefix="aha-open-smoke-"))
     app, data = tmp / "app", tmp / "data"
-    env = {**os.environ, "AHA_OPEN_DATA_DIR": str(data), **(extra_env or {})}
+    env = offline_env({**os.environ, "AHA_OPEN_DATA_DIR": str(data)}, tmp)
     py = app / "venv" / "Scripts" / "python.exe"
     log = tmp / "setup.log"
     ok = False
@@ -374,24 +431,15 @@ def smoke(installer: Path, extra_env: dict[str, str] | None = None, expect_failu
         t0 = time.monotonic()
         done = subprocess.run([str(installer), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", f"/DIR={app}", f"/LOG={log}"],
                               env=env, capture_output=True, text=True, timeout=900, check=False)
-        print(f"install finished in {time.monotonic() - t0:.0f} s, exit {done.returncode}", flush=True)
-        if expect_failure:
-            if done.returncode == 0:
-                raise BuildError("the install was supposed to fail but exited 0 (a failed install must never report success)")
-            if (app / "venv").exists():
-                raise BuildError("a failed install left a half-built environment behind")
-            if _uninstall_key_present():
-                raise BuildError("a failed install left an entry in Add/Remove Programs")
-            tail = _install_log_tail(app)
-            print(f"install failed as expected (exit {done.returncode}), nothing registered, no environment left; install.log tail:\n{tail[-400:]}", flush=True)
-            ok = True
-            return tail
+        print(f"install (internet unreachable) finished in {time.monotonic() - t0:.0f} s, exit {done.returncode}", flush=True)
         if done.returncode:
             raise BuildError(f"the installer exited {done.returncode}; see {log}\n{_install_log_tail(app)}")
         for need in (py, app / "venv" / "Scripts" / "uv.exe", app / "venv" / "Scripts" / "pythonw.exe",
-                     app / "licenses" / "uv-LICENSE-MIT.txt", data / "config.toml"):
+                     app / "licenses" / "uv-LICENSE-MIT.txt", app / "licenses" / "linked-code.txt",
+                     app / "licenses" / "python" / "LICENSE.openssl-3.txt", app / "python" / bundle.MARKER, data / "config.toml"):
             if not need.exists():
                 raise BuildError(f"after the install, {need} is missing")
+        check_bundled(app)
         # Every command below runs from the temp folder: `python -m` puts the CURRENT folder first on sys.path, so run from a source
         # checkout it would exercise the checkout instead of what was installed (an earlier version of this smoke did exactly that).
         said = subprocess.run([str(py), "-m", "aha_open.cli", "--version"], env=env, cwd=tmp, capture_output=True, text=True, check=False).stdout.strip()
@@ -459,7 +507,7 @@ def smoke(installer: Path, extra_env: dict[str, str] | None = None, expect_failu
             raise BuildError("no uninstaller was installed")
         subprocess.run([str(uninstaller), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"], env=env, timeout=300, check=False)
         time.sleep(1)
-        if (app / "venv").exists() or (app / "licenses").exists():
+        if (app / "venv").exists() or (app / "python").exists() or (app / "licenses").exists():
             raise BuildError(f"the uninstaller left program files behind in {app}")
         if _uninstall_key_present():
             raise BuildError("the uninstaller left its entry in Add/Remove Programs")
@@ -468,7 +516,6 @@ def smoke(installer: Path, extra_env: dict[str, str] | None = None, expect_failu
         print("uninstalled: program files gone, the data folder kept", flush=True)
         ok = True
         print("SMOKE OK", flush=True)
-        return ""
     finally:
         if ok or not keep:
             shutil.rmtree(tmp, ignore_errors=True)
@@ -480,7 +527,6 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--smoke", action="store_true", help="after building, install it into a temp folder and run it")
     ap.add_argument("--smoke-only", metavar="EXE", help="smoke-test an existing installer, build nothing")
-    ap.add_argument("--smoke-offline", metavar="EXE", help="install with the internet made unreachable: it must fail cleanly and say why")
     ap.add_argument("--allow-dirty", action="store_true", help="build although files are uncommitted (never for a release)")
     ap.add_argument("--check-tag", metavar="TAG", help="only check that TAG matches this tree's version")
     ap.add_argument("--check-release", metavar="TAG", help="refuse unless TAG matches and real jobs passed with the built installer")
@@ -495,14 +541,6 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.smoke_only:
             smoke(Path(args.smoke_only), keep=args.keep)
-            return 0
-        if args.smoke_offline:
-            cache = Path(tempfile.mkdtemp(prefix="aha-open-emptycache-"))
-            try:
-                tail = smoke(Path(args.smoke_offline), {"UV_OFFLINE": "1", "UV_CACHE_DIR": str(cache)}, expect_failure=True, keep=args.keep)
-            finally:
-                shutil.rmtree(cache, ignore_errors=True)
-            print("SMOKE OFFLINE OK" if "network" in tail.lower() else "install.log does not mention the network")
             return 0
         exe = build(args.allow_dirty)
         if args.smoke:

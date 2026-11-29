@@ -2,12 +2,12 @@
 
 What each one is for is a thing that went wrong, or nearly: a tag that named an artifact reporting another version (AHA Studio),
 a `.pth` Python path file taken for model weights, a failed install that exited 0 and stayed registered (observed here on
-2026-11-24), and a network failure explained with a sentence about something else. `tests/fixtures/installer/*.log` are the real
-`install.log` files of two real failed installs.
+2026-11-24), and an install that needed the network it did not need to.
 """
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import re
 import shutil
@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ISS_RAW = (ROOT / "windows_installer" / "aha-open.iss").read_text(encoding="utf-8")
 # No parser exists for .iss, so comments are removed before scanning: a sentence in a comment must not satisfy or break a check.
 ISS = "\n".join(ln for ln in re.sub(r"\{\s[^{}]*\}", "", ISS_RAW, flags=re.DOTALL).splitlines() if not ln.lstrip().startswith(";"))
-FIXTURES = Path(__file__).parent / "fixtures" / "installer"
+NEWLINE, BACKSLASH = chr(10), chr(92)
 
 
 def load_builder():
@@ -248,24 +248,54 @@ def test_the_environment_is_built_before_anything_is_committed_not_after():
     assert "function PrepareToInstall" in ISS
     assert "ssPostInstall" not in ISS and "CurStepChanged" not in ISS
     body = ISS.split("function PrepareToInstall", 1)[1].split("\nend;", 1)[0]
-    for step in ("python -I -m venv", "pip install", "init --profile local"):
+    assert "ExtractArchive(" in ISS.split("function Unpack", 1)[1].split("function PrepareToInstall", 1)[0]
+    for step in ("Unpack(", "-I -m venv", "pip install", "init --profile local"):
         assert step in body, step
     assert "DelTree(Venv" in body.split("if Result <> ''", 1)[1]  # a failed install removes its half-built environment
 
 
+def prepare_body() -> str:
+    return ISS.split("function PrepareToInstall", 1)[1].split(NEWLINE + "end;", 1)[0]
+
+
 def test_the_apps_environment_is_made_by_cpython_so_its_pythonw_has_no_console():
-    """Where uv had to download Python (a machine without it), `uv venv` wrote a CONSOLE program named `pythonw.exe`, so every
-    shortcut opened a terminal window (observed 2026-11-28; the machines checked before already had a Python, which hid it).
-    The release gate checks the built program; this keeps the script from going back."""
-    body = ISS.split("function PrepareToInstall", 1)[1].split("\nend;", 1)[0]
-    assert "run --no-project --python 3.12 python -I -m venv --without-pip " in body
-    assert "' venv --python" not in body
+    """`uv venv` once wrote a CONSOLE program named `pythonw.exe`, so every shortcut opened a terminal window (observed
+    2026-11-28). The bundled Python makes the environment itself."""
+    body = prepare_body()
+    assert "-I -m venv --without-pip " in body and "{app}" + BACKSLASH + "python" in body
+    assert "' venv " not in body
 
 
-def test_uv_and_the_wheel_are_only_extracted_while_installing_not_copied_into_the_app():
-    for source in ("uv.exe", "{#WheelName}"):
+def test_the_install_never_reaches_for_the_network():
+    """Python and the libraries come out of the installer. A flag lost here silently brings the downloads back."""
+    body = prepare_body()
+    install = next(ln for ln in body.splitlines() if "pip install" in ln)
+    for flag in ("--offline", "--no-index", "--find-links", "--no-config", "--no-cache"):
+        assert flag in install, flag
+    assert "run --no-project" not in body and "--python 3." not in body  # nothing asks uv for a Python
+
+
+def test_what_is_only_needed_while_installing_is_not_copied_into_the_app():
+    for source in ("uv.exe", "python.zip", "*.whl", "pins.txt"):
         line = next(ln for ln in ISS.splitlines() if ln.startswith("Source:") and source in ln)
         assert "dontcopy" in line and "DestDir" not in line, line
+
+
+def test_the_person_accepts_the_consent_text_built_for_this_runtime():
+    assert re.search(r"^LicenseFile=" + re.escape("{#Stage}" + BACKSLASH + "consent.txt") + "$", ISS, re.MULTILINE)
+
+
+def test_the_bundled_python_is_removed_with_the_program_and_before_an_upgrade():
+    body = prepare_body()
+    assert body.index("DelTree(Home") < body.index("Unpack(")  # an older runtime never mixes with the new one
+    assert "DelTree(Home" in body.split("if Result <> ''", 1)[1]  # a failed install leaves neither folder behind
+    cleanup = ISS.split("[UninstallDelete]", 1)[1].split("[Code]", 1)[0]
+    assert BACKSLASH + "python" + chr(34) in cleanup
+
+
+def test_the_licences_of_the_bundled_python_are_installed():
+    line = next(ln for ln in ISS.splitlines() if ln.startswith("Source:") and "licenses-python" in ln)
+    assert "licenses" + BACKSLASH + "python" in line and "dontcopy" not in line
 
 
 def test_the_installer_carries_no_model_weights():
@@ -289,22 +319,32 @@ def test_the_licence_texts_of_what_is_shipped_are_in_the_installer():
 # ---------------------------------------------------------------------------------------------- explaining a failure
 
 
-def network_markers() -> list[str]:
-    """The markers Explain() in the .iss tests for the 'no internet' sentence: read from the script itself, not copied."""
-    explain = ISS.split("function Explain", 1)[1].split("else if Has(Log, 'os error 112')", 1)[0]
-    return re.findall(r"Has\(Log, '([^']+)'\)", explain)
+def test_a_failed_install_never_blames_the_network():
+    """Nothing is downloaded while installing, so a sentence about the connection would send the person the wrong way."""
+    explain = ISS.split("function Explain", 1)[1].split(NEWLINE + "end;", 1)[0].lower()
+    assert "internet" not in explain and "proxy" not in explain
+    assert "os error 112" in explain and "access is denied" in explain
 
 
-@pytest.mark.parametrize("fixture", ["uv_offline.log", "uv_dead_proxy.log"])
-def test_a_real_network_failure_is_explained_as_a_network_failure(fixture):
-    log = (FIXTURES / fixture).read_text(encoding="utf-8").lower()
-    assert any(marker in log for marker in network_markers()), fixture
+def test_an_input_folder_without_python_or_wheels_is_a_problem(tmp_path):
+    (tmp_path / "uv.exe").write_bytes(b"x" * 1_100_000)
+    problems = b.check_stage(tmp_path)
+    for name in ("python.zip", "consent.txt", "pins.txt", "openssl", "wheels folder"):
+        assert any(name in p for p in problems), (name, problems)
 
 
-def test_other_failures_are_not_explained_as_the_network():
-    disk = "error: failed to write to cache: There is not enough space on the disk. (os error 112)"
-    assert not any(marker in disk.lower() for marker in network_markers())
-    assert not any(marker in "error: no matching distribution found for aha-open[download]==9.9.9".lower() for marker in network_markers())
+def test_a_build_never_overwrites_an_installer_that_passed_the_release_gate(tmp_path):
+    """A trial build once replaced the published dev5 installer in dist/ because the version had not been raised yet."""
+    exe = tmp_path / b.installer_name("1.0")
+    exe.write_bytes(b"released bytes")
+    b.refuse_to_overwrite_released(exe)  # no record: nothing to protect
+    (tmp_path / b.SMOKE_RECORD).write_text('{"installer_sha256": "' + hashlib.sha256(b"released bytes").hexdigest() + '"}', encoding="utf-8")
+    with pytest.raises(b.BuildError, match="version"):
+        b.refuse_to_overwrite_released(exe)
+    exe.write_bytes(b"a later trial build")  # not the file that was released
+    b.refuse_to_overwrite_released(exe)
+    body = (ROOT / "windows_installer" / "build_installer.py").read_text(encoding="utf-8").split("def build(allow_dirty", 1)[1]
+    assert body.index("refuse_to_overwrite_released(") < body.index("prepare_input(")
 
 
 def test_the_smoke_expects_exactly_the_models_the_web_page_can_install():

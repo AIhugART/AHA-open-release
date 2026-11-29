@@ -16,7 +16,7 @@ from . import __version__
 from . import loras as lora_store
 from .auth import Auth
 from .catalog import CATALOG, describe_gpu, detect_gpus, model_state, variant_installed
-from .config import Config, ConfigError, ModelConfig, default_data_dir, load, render, validate_for_serve
+from .config import Config, ConfigError, ModelConfig, default_data_dir, is_loopback, load, render, validate_for_serve
 from .hardware import fit_for, gpu_budget_mib
 from .store import Store
 from .util import iso
@@ -219,7 +219,10 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def _get(url: str, headers: dict, cafile: str | None, timeout: float = 15.0) -> tuple[int, dict, bytes]:
     context = ssl.create_default_context(cafile=cafile) if url.startswith("https") else None
-    opener = urllib.request.build_opener(_NoRedirect, urllib.request.HTTPSHandler(context=context))
+    handlers: list = [_NoRedirect, urllib.request.HTTPSHandler(context=context)]
+    if is_loopback(urllib.parse.urlparse(url).hostname or ""):
+        handlers.append(urllib.request.ProxyHandler({}))  # a proxy cannot reach this machine, and would be handed the token
+    opener = urllib.request.build_opener(*handlers)
     try:
         with opener.open(urllib.request.Request(url, headers=headers), timeout=timeout) as resp:
             return resp.status, dict(resp.headers), resp.read(1_000_000)

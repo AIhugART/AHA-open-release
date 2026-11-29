@@ -478,6 +478,31 @@ def _progress_lines_class(offset: int = 0, grand_total: int | None = None):
     return ProgressLines
 
 
+BUNDLED_MARKER = "AHA-BUNDLED.json"  # the file the Windows installer puts in the Python it carries (windows_installer/bundle.py)
+
+
+def engine_python(cfg: Config) -> str:
+    """What `uv venv --python` is given for an engine.
+
+    Installed with the Windows installer: the engine gets its OWN copy of the bundled Python, in the data folder. An environment
+    is only a thin layer over its base Python, so one pointing into the program folder would stop working when the program is
+    uninstalled or moved, although the data (the engine with it) is kept. Otherwise `uv` finds a Python 3.13, as before.
+    """
+    bundled = Path(sys.base_prefix)
+    try:
+        version = json.loads((bundled / BUNDLED_MARKER).read_text(encoding="utf-8"))["python"]
+    except FileNotFoundError:
+        return "3.13"
+    own = cfg.data_dir / "python" / version
+    if not own.is_dir():
+        _say(f"Copying the Python that came with AHA open to {own}...")
+        partial = own.with_name(version + ".partial")  # the final name appears only when the copy is complete
+        shutil.rmtree(partial, ignore_errors=True)
+        shutil.copytree(bundled, partial, ignore=shutil.ignore_patterns("__pycache__"))
+        partial.rename(own)
+    return str(own / "python.exe")
+
+
 def _make_worker_env(cfg: Config, family: str) -> int:
     """Create the worker's own virtual environment from its pinned pyproject."""
     src = WORKERS_DIR / family
@@ -497,8 +522,13 @@ def _make_worker_env(cfg: Config, family: str) -> int:
     marker.write_text("", encoding="utf-8")
     if venv.exists():  # only reached when there is no usable environment: what is here is a build that did not finish
         shutil.rmtree(venv)
+    try:
+        base = engine_python(cfg)
+    except OSError as err:
+        _say(f"error: could not copy Python into {cfg.data_dir}: {err}")
+        return 2
     for cmd in (
-        [uv, "venv", "--python", "3.13", str(venv)],
+        [uv, "venv", "--python", base, str(venv)],
         # --frozen: exactly the versions in the worker's uv.lock; a lock that no longer matches is an error, not a re-resolve
         [uv, "sync", "--project", str(src), "--frozen", "--no-install-project", "--python", str(venv / scripts)],
     ):

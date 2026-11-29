@@ -31,6 +31,10 @@ encodes H.264 with the BSD-licensed OpenH264 encoder (`libopenh264-7.dll`), neve
 | Component | Version | License |
 |---|---|---|
 | uv (`uv.exe`, used to build the Python environments) | 0.11.21 | Apache-2.0 **or** MIT — from its README: *"uv is licensed under either of Apache License, Version 2.0 … MIT license"*. Both texts, taken from the `0.11.21` tag of `astral-sh/uv`, are installed under `<app>\licenses\` |
+| CPython (`python-build-standalone`, release 20260610, pinned by SHA-256 in `windows_installer/bundle.py`) | 3.13.14 | PSF License, plus Microsoft's conditions for its Distributable Code, which the installer asks the person to accept |
+| Libraries inside that Python: OpenSSL, libffi, SQLite, zlib, bzip2, XZ (liblzma), Expat, mpdecimal, Tcl/Tk, Tix | as built in that release | Their own licences, taken from the same release's full distribution and installed under `<app>\licenses\python\` |
+| The gateway's Python packages, as wheels | pinned to `uv.lock` | Each wheel carries its licence text |
+| Code linked statically into those wheels (Rust crates listed by each wheel's SBOM, and OpenSSL) | as listed | Texts collected from the published sources: `<app>\licenses\linked-code.txt` |
 
 The installed gateway environment is the table below **plus** the `download` extra (`huggingface-hub` and what it needs: `hf-xet`, `httpx`,
 `tqdm`, `pyyaml`, `packaging`, `filelock`, `fsspec`, `truststore`, …); every version is pinned to `uv.lock` when the installer is built.
